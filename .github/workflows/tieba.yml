@@ -20,21 +20,49 @@ jobs:
           java-version: '8'
           cache: 'maven'
 
-      - name: Build and execute
+      # 先编译并准备固定版本的执行插件；仅重试依赖下载和构建，不重复执行签到。
+      - name: Prepare Maven dependencies
+        timeout-minutes: 15
+        run: |
+          for attempt in 1 2 3; do
+            if timeout 210s mvn -B -U compile org.codehaus.mojo:exec-maven-plugin:3.8.0:help; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::Maven preparation failed (attempt $attempt/3); retrying."
+              sleep "$((attempt * 30))"
+            fi
+          done
+          echo "::error::Maven preparation failed after 3 attempts."
+          exit 1
+
+      - name: Execute Tieba sign-in
         env:
           BDUSS: ${{ secrets.BDUSS }}
           SCKEY: ${{ secrets.SCKEY }}
         run: |
-          mvn -B compile exec:java \
+          mvn -B org.codehaus.mojo:exec-maven-plugin:3.8.0:java \
             -Dexec.mainClass="top.srcrs.Run" \
             -Dexec.args="$BDUSS $SCKEY"
 
-      # ↓↓↓↓↓ 保活代码（自动空提交，永不休眠）↓↓↓↓↓
+      # 保活不是签到本身。推送失败时保留警告，不让已完成的签到被误报为失败。
       - name: Keep repo alive (auto empty commit)
+        continue-on-error: true
+        timeout-minutes: 5
         run: |
-          git config --global user.name "GitHub Actions"
-          git config --global user.email "actions@github.com"
+          git config user.name "GitHub Actions"
+          git config user.email "actions@github.com"
           git commit --allow-empty -m "Keepalive"
-          git push
+          for attempt in 1 2 3; do
+            if timeout 60s git push; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::Keepalive push failed (attempt $attempt/3); retrying."
+              sleep "$((attempt * 10))"
+            fi
+          done
+          echo "::warning::Keepalive push failed after 3 attempts; next scheduled run will try again."
+          exit 1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
